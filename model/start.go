@@ -15,6 +15,7 @@ type Start struct {
 	Lane               int                `json:"lane,omitempty" bson:"lane,omitempty"`                             // PDF 						(update on import)
 	IsRelay            bool               `json:"is_relay,omitempty" bson:"is_relay,omitempty"`                     // PDF 						(update on import)
 	IsPreList          bool               `json:"is_pre_list,omitempty" bson:"is_pre_list,omitempty"`               // manual
+	Style              string             `json:"style,omitempty" bson:"style,omitempty"`                           // manual (lineup); own style key (BACKSTROKE, …), empty = the event's style
 	Athlete            primitive.ObjectID `json:"athlete,omitempty" bson:"athlete,omitempty"`                       // PDF + DSV (via athlete)
 	AthleteMeetingId   int                `json:"athlete_meeting_id,omitempty" bson:"athlete_meeting_id,omitempty"` // DSV						(update on import)
 	AthleteName        string             `json:"athlete_name,omitempty" bson:"athlete_name,omitempty"`             // PDF + DSV (+ Livetiming)

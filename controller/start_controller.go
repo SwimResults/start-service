@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -39,6 +40,7 @@ func startController() {
 	security.Route(router, http.MethodDelete, "/start/meet/:meet_id/event/:event_id", security.PermissionAdmin, deleteStartsByMeetingAndEvent)
 
 	security.Route(router, http.MethodPut, "/start", security.PermissionAdmin, updateStart)
+	security.Route(router, http.MethodPut, "/start/meet/:meet_id/event/:event_id/heat/:heat_id/lineup", security.PermissionMeeting, setHeatLineup)
 }
 
 func getStarts(c *gin.Context) {
@@ -417,4 +419,37 @@ func deleteStartsByMeetingAndEvent(c *gin.Context) {
 	}
 
 	c.IndentedJSON(http.StatusNoContent, "")
+}
+
+func setHeatLineup(c *gin.Context) {
+	meeting := c.Param("meet_id")
+	event, err1 := strconv.Atoi(c.Param("event_id"))
+	heat, err2 := strconv.Atoi(c.Param("heat_id"))
+	if meeting == "" || err1 != nil || err2 != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": "meet_id, event_id and heat_id (numbers) are required"})
+		return
+	}
+
+	var request dto.HeatLineupRequest
+	if err := c.BindJSON(&request); err != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+
+	starts, err := service.SetHeatLineup(meeting, event, heat, request.Starts)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, service.ErrLineupInvalid) {
+			status = http.StatusBadRequest
+		} else if errors.Is(err, service.ErrLineupConflict) {
+			status = http.StatusConflict
+		}
+		c.IndentedJSON(status, gin.H{"message": err.Error()})
+		return
+	}
+	if starts == nil {
+		starts = []model.Start{}
+	}
+
+	c.IndentedJSON(http.StatusOK, starts)
 }
