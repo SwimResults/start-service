@@ -680,6 +680,10 @@ func ImportStart(start model.Start) (*model.Start, bool, error) {
 		existing.HeatNumber = start.HeatNumber
 		changed = true
 	}
+	if start.Style != "" && existing.Style != start.Style {
+		existing.Style = start.Style
+		changed = true
+	}
 	if start.Points != 0 && existing.Points != start.Points {
 		existing.Points = start.Points
 		changed = true
