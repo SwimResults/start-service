@@ -437,6 +437,11 @@ func GetStartFromImport(start model.Start) (model.Start, bool, error) {
 		}
 	}
 
+	// relays have no year and no athlete; they are identified by name within their team
+	if start.IsRelay {
+		return getRelayStartFromImport(start)
+	}
+
 	if start.AthleteName == "" || start.AthleteYear == 0 {
 		debugImportStartFailure("validation missing athlete name or year", start, fmt.Errorf("missing arguments"))
 		return model.Start{}, false, fmt.Errorf("missing arguments"+
@@ -490,6 +495,58 @@ func GetStartFromImport(start model.Start) (model.Start, bool, error) {
 	}
 
 	return model.Start{}, false, nil
+}
+
+// getRelayStartFromImport finds a relay start by (meeting, event, relay name, team). The name is compared
+// exactly ("1. Mannschaft" exists once per team), the team by id or by name, so a start list and a result list
+// that spell the club differently still meet if athlete-service resolves both to the same team.
+func getRelayStartFromImport(start model.Start) (model.Start, bool, error) {
+	if start.AthleteName == "" {
+		debugImportStartFailure("validation missing relay name", start, fmt.Errorf("missing arguments"))
+		return model.Start{}, false, fmt.Errorf("missing arguments (expected: athlete_name for relay)")
+	}
+
+	teamIds := []primitive.ObjectID{}
+	if !start.AthleteTeam.IsZero() {
+		teamIds = append(teamIds, start.AthleteTeam)
+	} else if start.AthleteTeamName != "" && teamClient != nil {
+		team, found, err := teamClient.GetTeamByName(start.AthleteTeamName)
+		if err != nil {
+			debugImportStartFailure("team client lookup for relay", start, err)
+			return model.Start{}, false, err
+		}
+		if found {
+			teamIds = append(teamIds, team.Identifier)
+		}
+	}
+
+	teamFilter := []interface{}{}
+	if len(teamIds) > 0 {
+		teamFilter = append(teamFilter, bson.M{"athlete_team": bson.M{"$in": teamIds}})
+	}
+	if start.AthleteTeamName != "" {
+		teamFilter = append(teamFilter, bson.M{"athlete_team_name": start.AthleteTeamName})
+	}
+	if len(teamFilter) == 0 {
+		debugImportStartFailure("validation missing relay team", start, fmt.Errorf("missing arguments"))
+		return model.Start{}, false, fmt.Errorf("missing arguments (expected: athlete_team or athlete_team_name for relay)")
+	}
+
+	existing, err := getStartByBsonDocument(bson.M{
+		"meeting":      start.Meeting,
+		"event":        start.Event,
+		"is_relay":     true,
+		"athlete_name": start.AthleteName,
+		"$or":          teamFilter,
+	})
+	if err != nil {
+		if err.Error() == startNotFoundError {
+			return model.Start{}, false, nil
+		}
+		debugImportStartFailure("lookup relay by name and team", start, err)
+		return model.Start{}, false, err
+	}
+	return existing, true, nil
 }
 
 func ImportStart(start model.Start) (*model.Start, bool, error) {
@@ -564,6 +621,16 @@ func ImportStart(start model.Start) (*model.Start, bool, error) {
 			}
 
 			start.AthleteTeam = team.Identifier
+		}
+
+		// ranks arrive with ranking._id only (ranking_id isn't serialised); set ranking_id like on update
+		if len(start.Ranks) > 0 {
+			ranks := start.Ranks
+			start.Ranks = nil
+			if err5 := addOrUpdateRanksInStart(&start, ranks); err5 != nil {
+				debugImportStartFailure("set ranks while creating start", start, err5)
+				return nil, false, err5
+			}
 		}
 
 		// save new start
