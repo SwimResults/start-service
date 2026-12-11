@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/swimresults/start-service/model"
@@ -29,7 +30,7 @@ func getRankingsByBsonDocument(d primitive.D) ([]model.Ranking, error) {
 	defer cancel()
 
 	queryOptions := options.FindOptions{}
-	queryOptions.SetSort(bson.D{{"min_age", -1}})
+	queryOptions.SetSort(bson.D{{"ordering", 1}, {"min_age", -1}})
 
 	cursor, err := rankingCollection.Find(ctx, d, &queryOptions)
 	if err != nil {
@@ -75,26 +76,6 @@ func GetRankingsByMeetingAndEvent(meeting string, event int) ([]model.Ranking, e
 	return getRankingsByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}})
 }
 
-func GetRankingByMeetingAndEventAndAgesAndGender(meeting string, event int, minAge string, maxAge string, gender string) (model.Ranking, error) {
-	return getRankingByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"min_age", minAge}, {"max_age", maxAge}, {"gender", gender}})
-}
-
-func GetRankingByMeetingAndEventAndAges(meeting string, event int, minAge string, maxAge string) (model.Ranking, error) {
-	return getRankingByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"min_age", minAge}, {"max_age", maxAge}})
-}
-
-func GetRankingByMeetingAndEventAndName(meeting string, event int, name string) (model.Ranking, error) {
-	return getRankingByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"name", name}})
-}
-
-func GetRankingByMeetingAndEventAndLenexId(meeting string, event int, lenexId string) (model.Ranking, error) {
-	return getRankingByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"lenex_id", lenexId}})
-}
-
-func GetRankingByMeetingAndEventAndDsvId(meeting string, event int, dsvId string) (model.Ranking, error) {
-	return getRankingByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"dsv_id", dsvId}})
-}
-
 func GetRankingById(id primitive.ObjectID) (model.Ranking, error) {
 	rankings, err := getRankingsByBsonDocument(bson.D{{"_id", id}})
 	if err != nil {
@@ -110,14 +91,10 @@ func GetRankingById(id primitive.ObjectID) (model.Ranking, error) {
 
 // GetRankingByImport tries to find an existing ranking for the given ranking in the import, bool is true if ranking exists and false if it does not exist, error is set if an error occurs during the process
 func GetRankingByImport(ranking model.Ranking) (model.Ranking, bool, error) {
-
-	var existing model.Ranking
-	var err error
-
 	if !ranking.Identifier.IsZero() {
-		existing, err = GetRankingById(ranking.Identifier)
+		existing, err := GetRankingById(ranking.Identifier)
 		if err != nil {
-			return model.Ranking{}, false, errors.New("could not find ranking by identifier '" + ranking.Identifier.String() + "', even though it was given")
+			return model.Ranking{}, false, errors.New("could not find ranking by identifier '" + ranking.Identifier.Hex() + "', even though it was given")
 		}
 		return existing, true, nil
 	}
@@ -131,52 +108,111 @@ func GetRankingByImport(ranking model.Ranking) (model.Ranking, bool, error) {
 			ranking.Event)
 	}
 
-	if ranking.LenexId != "" {
-		// find by lenex id
-		existing, err = GetRankingByMeetingAndEventAndLenexId(ranking.Meeting, ranking.Event, ranking.LenexId)
-		if err != nil {
-			if err.Error() != rankingNotFoundError {
-				return model.Ranking{}, false, err
-			}
-		} else {
-			return existing, true, nil
-		}
+	candidates, err := GetRankingsByMeetingAndEvent(ranking.Meeting, ranking.Event)
+	if err != nil {
+		return model.Ranking{}, false, err
+	}
 
+	existing, found := matchRanking(candidates, ranking, true)
+	return existing, found, nil
+}
+
+// matchRanking finds the ranking of one event that the imported ranking describes: by lenex id, dsv id, name and,
+// if allowAges is set, by birth years. Name and years only match a candidate of a compatible gender whose ids don't
+// contradict the import; years only match if one side has no real name, so "Juniorenwertung 2006–2009" and
+// "Jahrgänge 2006–2009" stay two rankings.
+func matchRanking(candidates []model.Ranking, ranking model.Ranking, allowAges bool) (model.Ranking, bool) {
+	if ranking.LenexId != "" {
+		for _, c := range candidates {
+			if c.LenexId == ranking.LenexId {
+				return c, true
+			}
+		}
 	}
 
 	if ranking.DsvId != "" {
-		// find by dsv id
-		existing, err = GetRankingByMeetingAndEventAndDsvId(ranking.Meeting, ranking.Event, ranking.DsvId)
-		if err != nil {
-			if err.Error() != rankingNotFoundError {
-				return model.Ranking{}, false, err
+		for _, c := range candidates {
+			if c.DsvId == ranking.DsvId {
+				return c, true
 			}
-		} else {
-			return existing, true, nil
 		}
 	}
 
-	if ranking.Name != "" { // should not fail but just jump to next, name could be new
-		existing, err = GetRankingByMeetingAndEventAndName(ranking.Meeting, ranking.Event, ranking.Name)
-		if err != nil {
-			if err.Error() != rankingNotFoundError {
-				return model.Ranking{}, false, err
+	compatible := func(c model.Ranking) bool {
+		return rankingGendersCompatible(c.Gender, ranking.Gender) &&
+			(c.LenexId == "" || ranking.LenexId == "" || c.LenexId == ranking.LenexId) &&
+			(c.DsvId == "" || ranking.DsvId == "" || c.DsvId == ranking.DsvId)
+	}
+
+	if ranking.Name != "" {
+		for _, c := range candidates {
+			if c.Name == ranking.Name && compatible(c) {
+				return c, true
 			}
-		} else {
-			return existing, true, nil
 		}
 	}
 
-	existing, err = GetRankingByMeetingAndEventAndAges(ranking.Meeting, ranking.Event, ranking.MinAge, ranking.MaxAge)
-	if err != nil {
-		if err.Error() != rankingNotFoundError {
-			return model.Ranking{}, false, err
-		}
-
-		return model.Ranking{}, false, nil
+	if !allowAges {
+		return model.Ranking{}, false
 	}
 
-	return existing, true, nil
+	for _, c := range candidates {
+		if !compatible(c) ||
+			rankingYear(c.MinAge) != rankingYear(ranking.MinAge) ||
+			rankingYear(c.MaxAge) != rankingYear(ranking.MaxAge) {
+			continue
+		}
+		if ranking.Name == "" || !hasOwnRankingName(c) {
+			return c, true
+		}
+	}
+
+	return model.Ranking{}, false
+}
+
+// rankingGendersCompatible: an unknown gender ("" or UNSET) is compatible with every gender
+func rankingGendersCompatible(a string, b string) bool {
+	if a == "" || a == "UNSET" || b == "" || b == "UNSET" {
+		return true
+	}
+	return a == b
+}
+
+// rankingYear parses a birth year bound of a ranking; 0 means open
+func rankingYear(s string) int {
+	year, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || year < 0 {
+		return 0
+	}
+	return year
+}
+
+// hasOwnRankingName is false for a ranking without a name or with the name DeriveRankingName gave it
+func hasOwnRankingName(ranking model.Ranking) bool {
+	return ranking.Name != "" && ranking.Name != DeriveRankingName(ranking)
+}
+
+// DeriveRankingName names a ranking that came without a name (e.g. a Lenex AGEGROUP without name) by its birth years
+func DeriveRankingName(ranking model.Ranking) string {
+	if !ranking.IsYear {
+		return ""
+	}
+
+	youngest := rankingYear(ranking.MinAge) // highest birth year, 0 = open
+	oldest := rankingYear(ranking.MaxAge)   // lowest birth year, 0 = open
+
+	switch {
+	case youngest == 0 && oldest == 0:
+		return "Offene Wertung"
+	case youngest == oldest:
+		return fmt.Sprintf("Jahrgang %d", youngest)
+	case oldest == 0:
+		return fmt.Sprintf("Jahrgang %d und älter", youngest)
+	case youngest == 0:
+		return fmt.Sprintf("Jahrgang %d und jünger", oldest)
+	default:
+		return fmt.Sprintf("Jahrgänge %d–%d", oldest, youngest)
+	}
 }
 
 func RemoveRankingById(id primitive.ObjectID) error {
@@ -208,8 +244,12 @@ func ImportRanking(ranking model.Ranking) (*model.Ranking, bool, error) {
 		existing.Name = ranking.Name
 	}
 
-	if ranking.Gender != "UNSET" {
+	if ranking.Gender != "UNSET" && ranking.Gender != "" {
 		existing.Gender = ranking.Gender
+	}
+
+	if ranking.Ordering != 0 {
+		existing.Ordering = ranking.Ordering
 	}
 
 	if ranking.LenexId != "" {
@@ -235,6 +275,9 @@ func AddRanking(ranking model.Ranking) (model.Ranking, error) {
 	ranking.UpdatedAt = time.Now()
 
 	SetAgesForRanking(&ranking)
+	if ranking.Name == "" {
+		ranking.Name = DeriveRankingName(ranking)
+	}
 
 	r, err := rankingCollection.InsertOne(ctx, ranking)
 	if err != nil {
@@ -251,6 +294,9 @@ func UpdateRanking(ranking model.Ranking) (model.Ranking, error) {
 	ranking.UpdatedAt = time.Now()
 
 	SetAgesForRanking(&ranking)
+	if ranking.Name == "" {
+		ranking.Name = DeriveRankingName(ranking)
+	}
 
 	_, err := rankingCollection.ReplaceOne(ctx, bson.D{{"_id", ranking.Identifier}}, ranking)
 	if err != nil {

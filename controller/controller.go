@@ -38,7 +38,6 @@ func Run() {
 	disqualificationController()
 	resultController()
 	rankingController()
-	rankController()
 	registrationController()
 	liveController()
 

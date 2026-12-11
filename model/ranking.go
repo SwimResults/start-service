@@ -18,6 +18,7 @@ type Ranking struct {
 	Name       string             `json:"name,omitempty" bson:"name,omitempty"`         // Jahrgänge 2002 - 2004 (might not be set)
 	LenexId    string             `json:"lenex_id,omitempty" bson:"lenex_id,omitempty"` // 1,2,3 (per event)
 	DsvId      string             `json:"dsv_id,omitempty" bson:"dsv_id,omitempty"`     // 34234141 (global)
+	Ordering   int                `json:"ordering,omitempty" bson:"ordering,omitempty"` // position in the imported file, for display order
 	AddedAt    time.Time          `json:"added_at,omitempty" bson:"added_at,omitempty"`
 	UpdatedAt  time.Time          `json:"updated_at,omitempty" bson:"updated_at,omitempty"`
 }

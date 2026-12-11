@@ -6,11 +6,12 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+// Rank is the place of a start in one ranking (age group, open ranking, …) of its event.
 type Rank struct {
-	Identifier primitive.ObjectID `json:"_id,omitempty" bson:"_id,omitempty"`               // automatically
-	Rank       int                `json:"rank,omitempty" bson:"rank,omitempty"`             // PDF + DSV
-	Ranking    Ranking            `json:"ranking,omitempty" bson:"-"`                       // LENEX + DSV
-	RankingId  primitive.ObjectID `json:"-" bson:"ranking_id,omitempty"`                    // automatically
+	Identifier primitive.ObjectID `json:"_id,omitempty" bson:"_id,omitempty"`               // unused
+	Rank       int                `json:"rank" bson:"rank"`                                 // place; 0 = in this ranking without a place (DSQ, DNS, withdrawn)
+	RankingId  primitive.ObjectID `json:"ranking_id,omitempty" bson:"ranking_id,omitempty"` // the ranking this place belongs to
+	Ranking    *Ranking           `json:"ranking,omitempty" bson:"-"`                       // import only: identifies the ranking by _id, lenex_id, dsv_id or name
 	AddedAt    time.Time          `json:"added_at,omitempty" bson:"added_at,omitempty"`     // automatically
 	UpdatedAt  time.Time          `json:"updated_at,omitempty" bson:"updated_at,omitempty"` // automatically
 }
