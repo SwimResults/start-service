@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -205,44 +206,79 @@ func GetStartsByAthlete(athlete primitive.ObjectID) ([]model.Start, error) {
 	return starts, nil
 }
 
+// GetStartsByMeetingAndEventAsResults returns the starts of an event grouped by its rankings, see groupStartsByRankings
 func GetStartsByMeetingAndEventAsResults(meeting string, event int) ([]dto.EventStartResultRequestDto, error) {
-	ageGroups, err := GetRankingsByMeetingAndEvent(meeting, event)
+	rankings, err := GetRankingsByMeetingAndEvent(meeting, event)
 	if err != nil {
 		return nil, err
 	}
 
-	var results []dto.EventStartResultRequestDto
-
-	queryOptions := options.FindOptions{}
-	queryOptions.SetSort(bson.D{{"disqualification_id", 1}, {"rank", 1}})
-
-	for _, group := range ageGroups {
-		if group.IsYear != true {
-			continue
-		}
-
-		starts, err2 := getStartsByBsonDocumentWithOptions(
-			bson.M{
-				"$and": []interface{}{
-					bson.M{"meeting": meeting},
-					bson.M{"event": event},
-					bson.M{"athlete_year": bson.M{"$in": group.Ages}},
-				},
-			}, &queryOptions, true)
-
-		if err2 != nil {
-			return nil, err2
-		}
-
-		result := dto.EventStartResultRequestDto{
-			Ranking: group,
-			Starts:  starts,
-		}
-
-		results = append(results, result)
+	starts, err := GetStartsByMeetingAndEvent(meeting, event)
+	if err != nil {
+		return nil, err
 	}
 
-	return results, nil
+	return groupStartsByRankings(rankings, starts), nil
+}
+
+// groupStartsByRankings builds one group per ranking (in the given order):
+//   - ranked: some start has a rank in this ranking (Lenex, DSV) → exactly those starts, sorted by that place,
+//     with rank set to it; starts without a place follow, disqualified ones last.
+//   - otherwise (PDF imports, older data): year rankings get all starts of their birth years, sorted by rank;
+//     rankings that aren't by year are left out.
+func groupStartsByRankings(rankings []model.Ranking, starts []model.Start) []dto.EventStartResultRequestDto {
+	var results []dto.EventStartResultRequestDto
+
+	for _, ranking := range rankings {
+		var members []model.Start
+		ranked := false
+
+		for _, start := range starts {
+			for _, r := range start.Ranks {
+				if r.RankingId == ranking.Identifier {
+					start.Rank = r.Rank
+					members = append(members, start)
+					ranked = true
+					break
+				}
+			}
+		}
+
+		if !ranked {
+			if !ranking.IsYear {
+				continue
+			}
+			for _, start := range starts {
+				if slices.Contains(ranking.Ages, start.AthleteYear) {
+					members = append(members, start)
+				}
+			}
+		}
+
+		sort.SliceStable(members, func(i, j int) bool {
+			return resultOrderKey(members[i]) < resultOrderKey(members[j])
+		})
+
+		results = append(results, dto.EventStartResultRequestDto{
+			Ranking: ranking,
+			Ranked:  ranked,
+			Starts:  members,
+		})
+	}
+
+	return results
+}
+
+// resultOrderKey sorts placed starts by place, then starts without place, then disqualified ones
+func resultOrderKey(start model.Start) int {
+	switch {
+	case !start.DisqualificationId.IsZero():
+		return 1 << 30
+	case start.Rank <= 0:
+		return 1<<30 - 1
+	default:
+		return start.Rank
+	}
 }
 
 func GetCurrentStarts(meeting string) ([]model.Start, error) {
@@ -623,11 +659,11 @@ func ImportStart(start model.Start) (*model.Start, bool, error) {
 			start.AthleteTeam = team.Identifier
 		}
 
-		// ranks arrive with ranking._id only (ranking_id isn't serialised); set ranking_id like on update
+		// resolve the rankings of the given ranks and set ranking_id
 		if len(start.Ranks) > 0 {
 			ranks := start.Ranks
 			start.Ranks = nil
-			if err5 := addOrUpdateRanksInStart(&start, ranks); err5 != nil {
+			if _, err5 := addOrUpdateRanksInStart(&start, start.Meeting, start.Event, ranks); err5 != nil {
 				debugImportStartFailure("set ranks while creating start", start, err5)
 				return nil, false, err5
 			}
@@ -755,16 +791,15 @@ func ImportStart(start model.Start) (*model.Start, bool, error) {
 		existing.Points = start.Points
 		changed = true
 	}
-	if start.Rank != 0 && existing.Rank > start.Rank {
-		existing.Rank = start.Rank
-		changed = true
-	}
-	// if ranks set in start import -> update given ranks. Assumes that RankingId is set
+	// merge the given ranks into the existing ones (by ranking); rank becomes the best place
 	if len(start.Ranks) > 0 {
-		err3 := addOrUpdateRanksInStart(&existing, start.Ranks)
+		ranksChanged, err3 := addOrUpdateRanksInStart(&existing, existing.Meeting, existing.Event, start.Ranks)
 		if err3 != nil {
 			debugImportStartFailure("update ranks during import", start, err3)
 			return nil, false, err3
+		}
+		if ranksChanged {
+			changed = true
 		}
 	}
 
@@ -808,33 +843,6 @@ func ImportResult(start model.Start, result model.Result) (*model.Result, bool, 
 		return nil, false, fmt.Errorf("start with given information not found")
 	}
 	res, c, err2 := UpdateStartAddOrUpdateResult(existing.Identifier, result)
-	if err2 != nil {
-		return nil, false, err2
-	}
-	return &res, c, nil
-}
-
-func ImportRank(start model.Start, rank model.Rank) (*model.Rank, bool, error) {
-	existingStart, found, err := GetStartFromImport(start)
-	if err != nil {
-		return nil, false, err
-	}
-	if !found {
-		return nil, false, fmt.Errorf("start with given information not found")
-	}
-
-	existingRanking, found, err3 := GetRankingByImport(rank.Ranking)
-	if err3 != nil {
-		return nil, false, err3
-	}
-
-	if !found {
-		return nil, false, fmt.Errorf("ranking with given information not found")
-	}
-
-	rank.RankingId = existingRanking.Identifier
-
-	res, c, err2 := UpdateStartAddOrUpdateRank(existingStart.Identifier, rank)
 	if err2 != nil {
 		return nil, false, err2
 	}
@@ -896,56 +904,83 @@ func UpdateStartAddOrUpdateResult(startId primitive.ObjectID, result model.Resul
 	return result, !found, nil
 }
 
-// UpdateStartAddOrUpdateRank bool is true if the rank was added, false if it was updated, rank must have correct rankingId set!!
-func UpdateStartAddOrUpdateRank(startId primitive.ObjectID, rank model.Rank) (model.Rank, bool, error) {
-	start, err := GetStartById(startId)
-	if err != nil {
-		return model.Rank{}, false, err
-	}
+// addOrUpdateRanksInStart merges ranks into a start by ranking, without saving it. The ranking of each rank is given
+// by ranking_id, ranking._id or ranking.{lenex_id, dsv_id, name} within meeting and event. Afterwards start.Rank is
+// the best place of all ranks (if any has a place). Returns whether the start changed.
+func addOrUpdateRanksInStart(start *model.Start, meeting string, event int, ranks []model.Rank) (bool, error) {
+	var candidates []model.Ranking
+	candidatesLoaded := false
 
-	rank.UpdatedAt = time.Now()
-	found := false
-	for i, r := range start.Ranks {
-		if r.RankingId == rank.RankingId {
-			start.Ranks[i] = rank
-			found = true
-			break
-		}
-	}
-	if !found {
-		rank.AddedAt = time.Now()
-		start.Ranks = append(start.Ranks, rank)
-	}
-	_, err2 := UpdateStart(start)
-	if err2 != nil {
-		return model.Rank{}, false, err2
-	}
-	return rank, !found, nil
-}
-
-// addOrUpdateRanksInStart replaces ranks in a start but does not save the start
-func addOrUpdateRanksInStart(start *model.Start, ranks []model.Rank) error {
+	changed := false
 	for _, rank := range ranks {
-		if rank.Ranking.Identifier.IsZero() {
-			return fmt.Errorf("cannot add rank to start without ranking id set, use rank import to add new ranks  without knowing the ranking id beforehand")
-		}
-
-		rank.RankingId = rank.Ranking.Identifier
-
-		rank.UpdatedAt = time.Now()
-		found := false
-		for i, r := range start.Ranks {
-			if r.RankingId == rank.RankingId {
-				start.Ranks[i] = rank
-				found = true
-				break
+		if rank.RankingId.IsZero() {
+			if rank.Ranking == nil {
+				return false, fmt.Errorf("rank %d has neither ranking_id nor ranking", rank.Rank)
+			}
+			if !rank.Ranking.Identifier.IsZero() {
+				rank.RankingId = rank.Ranking.Identifier
+			} else {
+				if !candidatesLoaded {
+					var err error
+					candidates, err = GetRankingsByMeetingAndEvent(meeting, event)
+					if err != nil {
+						return false, err
+					}
+					candidatesLoaded = true
+				}
+				ranking, found := matchRanking(candidates, *rank.Ranking, false)
+				if !found {
+					return false, fmt.Errorf("ranking of rank %d not found in event %s/%d (lenex_id: '%s', dsv_id: '%s', name: '%s')",
+						rank.Rank, meeting, event, rank.Ranking.LenexId, rank.Ranking.DsvId, rank.Ranking.Name)
+				}
+				rank.RankingId = ranking.Identifier
 			}
 		}
-		if !found {
-			rank.AddedAt = time.Now()
-			start.Ranks = append(start.Ranks, rank)
+		rank.Ranking = nil
+		if rank.Rank < 0 {
+			rank.Rank = 0
+		}
+
+		if mergeRank(start, rank, time.Now()) {
+			changed = true
 		}
 	}
 
-	return nil
+	if best := bestPlace(start.Ranks); best > 0 && start.Rank != best {
+		start.Rank = best
+		changed = true
+	}
+
+	return changed, nil
+}
+
+// mergeRank adds the rank to the start or replaces the rank of the same ranking; true if something changed
+func mergeRank(start *model.Start, rank model.Rank, now time.Time) bool {
+	for i, r := range start.Ranks {
+		if r.RankingId != rank.RankingId {
+			continue
+		}
+		if r.Rank == rank.Rank {
+			return false
+		}
+		start.Ranks[i].Rank = rank.Rank
+		start.Ranks[i].UpdatedAt = now
+		return true
+	}
+
+	rank.AddedAt = now
+	rank.UpdatedAt = now
+	start.Ranks = append(start.Ranks, rank)
+	return true
+}
+
+// bestPlace is the lowest place above 0 of the ranks, 0 if none has a place
+func bestPlace(ranks []model.Rank) int {
+	best := 0
+	for _, r := range ranks {
+		if r.Rank > 0 && (best == 0 || r.Rank < best) {
+			best = r.Rank
+		}
+	}
+	return best
 }
