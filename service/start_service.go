@@ -856,6 +856,13 @@ func UpdateStart(start model.Start) (model.Start, error) {
 	if !start.Disqualification.Identifier.IsZero() {
 		start.DisqualificationId = start.Disqualification.Identifier
 	}
+	// clients before swimresults-api v0.11.0 send ranks back without ranking_id, but with ranking._id
+	for i := range start.Ranks {
+		if start.Ranks[i].RankingId.IsZero() && start.Ranks[i].Ranking != nil {
+			start.Ranks[i].RankingId = start.Ranks[i].Ranking.Identifier
+		}
+		start.Ranks[i].Ranking = nil
+	}
 	start.UpdatedAt = time.Now()
 
 	_, err := collection.ReplaceOne(ctx, bson.D{{"_id", start.Identifier}}, start)
