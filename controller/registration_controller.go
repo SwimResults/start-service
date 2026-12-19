@@ -11,7 +11,8 @@ import (
 )
 
 func registrationController() {
-	security.Route(router, http.MethodGet, "/registration/:id", security.PermissionMeeting, getRegistration)
+	// admin: without a meeting id in the path, PermissionMeeting can't check which meeting the registration belongs to
+	security.Route(router, http.MethodGet, "/registration/:id", security.PermissionAdmin, getRegistration)
 
 	security.Route(router, http.MethodGet, "/registration/meet/:meet_id", security.PermissionMeeting, getRegistrationsByMeeting)
 	security.Route(router, http.MethodGet, "/registration/meet/:meet_id/me", security.PermissionMeeting, getRegistrationsByMeetingForMe)
