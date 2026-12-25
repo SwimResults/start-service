@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -24,7 +25,11 @@ func importResult(c *gin.Context) {
 	result, r, err := service.ImportResult(request.Start, request.Result)
 	if err != nil {
 		fmt.Println(err)
-		c.IndentedJSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
+		status := http.StatusInternalServerError
+		if errors.Is(err, service.ErrStartNotFound) {
+			status = http.StatusNotFound
+		}
+		c.IndentedJSON(status, gin.H{"message": err.Error()})
 		return
 	}
 
