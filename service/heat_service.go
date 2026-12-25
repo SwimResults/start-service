@@ -31,6 +31,10 @@ func getHeatsByBsonDocumentWithOptions(d interface{}, fOps options.FindOptions, 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	if fOps.Sort == nil {
+		fOps.SetSort(bson.D{{"_id", 1}}) // the order in which they were added, whichever index is used
+	}
+
 	cursor, err := heatCollection.Find(ctx, d, &fOps)
 	if err != nil {
 		return []model.Heat{}, err
@@ -40,23 +44,6 @@ func getHeatsByBsonDocumentWithOptions(d interface{}, fOps options.FindOptions, 
 	for cursor.Next(ctx) {
 		var heat model.Heat
 		cursor.Decode(&heat)
-
-		// set delay
-		if !heat.StartAt.IsZero() {
-			heat.StartDelayEstimation = heat.StartAt
-		} else {
-			if heat.StartDelayEstimation.IsZero() {
-				// no time information in current heat, calculating delay
-				if fetchDelay {
-					delay, e := getDelayForHeat(heat)
-					if e == nil {
-						// add delay to estimation
-						heat.StartDelayEstimation = heat.StartEstimation.Add(*delay)
-					}
-				}
-			}
-		}
-
 		heats = append(heats, heat)
 	}
 
@@ -64,6 +51,7 @@ func getHeatsByBsonDocumentWithOptions(d interface{}, fOps options.FindOptions, 
 		return []model.Heat{}, err
 	}
 
+	setDelays(heats, fetchDelay)
 	return heats, nil
 }
 
@@ -184,8 +172,7 @@ func GetHeatsAmount() (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	opts := options.Count().SetHint("_id_")
-	count, err := heatCollection.CountDocuments(ctx, bson.D{}, opts)
+	count, err := heatCollection.CountDocuments(ctx, bson.D{})
 	if err != nil {
 		return 0, err
 	}
@@ -196,8 +183,7 @@ func GetHeatsAmountByMeeting(meeting string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	opts := options.Count().SetHint("_id_")
-	count, err := heatCollection.CountDocuments(ctx, bson.D{{"meeting", meeting}}, opts)
+	count, err := heatCollection.CountDocuments(ctx, bson.D{{"meeting", meeting}})
 	if err != nil {
 		return 0, err
 	}
@@ -218,8 +204,7 @@ func GetHeatsAmountByMeetingAndEvent(meeting string, event int) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	opts := options.Count().SetHint("_id_")
-	count, err := heatCollection.CountDocuments(ctx, bson.D{{"meeting", meeting}, {"event", event}}, opts)
+	count, err := heatCollection.CountDocuments(ctx, bson.D{{"meeting", meeting}, {"event", event}})
 	if err != nil {
 		return 0, err
 	}
@@ -227,53 +212,34 @@ func GetHeatsAmountByMeetingAndEvent(meeting string, event int) (int, error) {
 }
 
 func GetHeatsByMeetingForEventList(meeting string) (dto.MeetingHeatsEventListDto, error) {
-	var info dto.MeetingHeatsEventListDto
-	heats, err := getHeatsByBsonDocument(bson.D{{"meeting", meeting}, {"number", 1}})
-	if err != nil {
-		return dto.MeetingHeatsEventListDto{}, err
-	}
-
-	for _, heat := range heats {
-		var infoTile dto.MeetingHeatEventListDto
-		var err1 error
-		infoTile.EventNumber = heat.Event
-		infoTile.FirstHeat = heat
-		infoTile.Amount, err1 = GetHeatsAmountByMeetingAndEvent(meeting, heat.Event)
-		if err1 != nil {
-			return dto.MeetingHeatsEventListDto{}, err
-		}
-		info.Events = append(info.Events, infoTile)
-	}
-
-	return info, nil
+	return getHeatsForEventList(bson.M{"meeting": meeting})
 }
 
 func GetHeatsByMeetingForEventListEvents(meeting string, events []int) (dto.MeetingHeatsEventListDto, error) {
-	var info dto.MeetingHeatsEventListDto
-	heats, err := getHeatsByBsonDocument(
-		bson.M{
-			"$and": []interface{}{
-				bson.M{"meeting": meeting},
-				bson.M{"number": 1},
-				bson.M{"event": bson.M{"$in": events}},
-			},
-		})
+	return getHeatsForEventList(bson.M{"meeting": meeting, "event": bson.M{"$in": events}})
+}
+
+// getHeatsForEventList returns the first heat and the number of heats of every event
+func getHeatsForEventList(filter bson.M) (dto.MeetingHeatsEventListDto, error) {
+	heats, err := getHeatsByBsonDocumentWithOptions(filter, options.FindOptions{}, false)
 	if err != nil {
 		return dto.MeetingHeatsEventListDto{}, err
 	}
 
+	amounts := map[int]int{}
+	var first []model.Heat
 	for _, heat := range heats {
-		var infoTile dto.MeetingHeatEventListDto
-		var err1 error
-		infoTile.EventNumber = heat.Event
-		infoTile.FirstHeat = heat
-		infoTile.Amount, err1 = GetHeatsAmountByMeetingAndEvent(meeting, heat.Event)
-		if err1 != nil {
-			return dto.MeetingHeatsEventListDto{}, err
+		amounts[heat.Event]++
+		if heat.Number == 1 {
+			first = append(first, heat)
 		}
-		info.Events = append(info.Events, infoTile)
 	}
+	setDelays(first, true)
 
+	var info dto.MeetingHeatsEventListDto
+	for _, heat := range first {
+		info.Events = append(info.Events, dto.MeetingHeatEventListDto{EventNumber: heat.Event, FirstHeat: heat, Amount: amounts[heat.Event]})
+	}
 	return info, nil
 }
 
@@ -304,98 +270,11 @@ func GetHeatsWithStartWithinDurationAndNoNotification(distance time.Duration) ([
 }
 
 func GetHeatInfoByMeeting(meeting string) (dto.MeetingHeatInfoDto, error) {
-	var info dto.MeetingHeatInfoDto
-	heats, err := getHeatsByBsonDocument(bson.D{{"meeting", meeting}})
+	amount, err := GetHeatsAmountByMeeting(meeting)
 	if err != nil {
 		return dto.MeetingHeatInfoDto{}, err
 	}
-	info.Amount = len(heats)
-	return info, nil
-}
-
-// returns delay of previous heat with delay information as time.Duration
-// positive number, if heat is delayed
-func getDelayForHeat(heat model.Heat) (delay *time.Duration, err error) {
-
-	//fmt.Println("need to fetch delay")
-
-	var t1 time.Time
-	var t2 time.Time
-
-	heat, err1 := getHeatByBsonDocumentWithOptions(
-		// ((smaller event) OR (same event, smaller heat)) AND ((start_delay_estimation exists) OR (started_at exists))
-		bson.M{
-			"$and": []interface{}{
-				bson.M{"meeting": heat.Meeting},
-				// old way of finding previous heats, but event numbers can be not in order
-				/*bson.M{
-					"$or": []interface{}{
-						bson.M{
-							"event": bson.M{"$lt": event},
-						},
-						bson.M{
-							"event":  event,
-							"number": bson.M{"$lt": heatNumber},
-						},
-					},
-				},*/
-				// new way with time estimation…
-				bson.M{
-					"start_estimation": bson.M{"$lt": heat.StartEstimation},
-				},
-				bson.M{
-					"$or": []interface{}{
-						bson.M{"start_delay_estimation": bson.M{"$exists": true}},
-						bson.M{"start_at": bson.M{"$exists": true}},
-					},
-				},
-			},
-		},
-		//options.FindOptions{},
-		//*options.Find().SetLimit(1).SetSort(bson.D{{"event", -1}, {"number", -1}}),
-		*options.Find().SetLimit(1).SetSort(bson.D{{"start_estimation", -1}}),
-		false)
-
-	if err1 != nil {
-		fmt.Println(err1)
-		return nil, err1
-	}
-
-	if heat.Event == 0 && heat.Number == 0 {
-		return nil, errors.New("invalid head found")
-	}
-
-	if heat.StartEstimation.IsZero() {
-		return nil, errors.New("invalid heat found")
-	}
-
-	//fmt.Printf("found heat: event %d, heat %d\n", heat.Event, heat.Number)
-
-	t1 = heat.StartEstimation
-
-	if !heat.StartAt.IsZero() {
-		t2 = heat.StartAt
-	} else if !heat.StartDelayEstimation.IsZero() {
-		t2 = heat.StartDelayEstimation
-	} else {
-		return nil, errors.New("no delay found")
-	}
-
-	const layout = "15:04:05"
-
-	t1s := t1.Format(layout)
-	t2s := t2.Format(layout)
-
-	//fmt.Printf("start at: %s – estimation: %s\n", t2s, t1s)
-
-	t1t, _ := time.Parse(layout, t1s)
-	t2t, _ := time.Parse(layout, t2s)
-
-	de := t2t.Sub(t1t)
-
-	//fmt.Printf("delay: %fmin\n", de.Minutes())
-
-	return &de, nil
+	return dto.MeetingHeatInfoDto{Amount: amount}, nil
 }
 
 func RemoveHeatById(id primitive.ObjectID) error {

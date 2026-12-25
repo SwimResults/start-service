@@ -30,7 +30,7 @@ func getRankingsByBsonDocument(d primitive.D) ([]model.Ranking, error) {
 	defer cancel()
 
 	queryOptions := options.FindOptions{}
-	queryOptions.SetSort(bson.D{{"ordering", 1}, {"min_age", -1}})
+	queryOptions.SetSort(bson.D{{"ordering", 1}, {"min_age", -1}, {"_id", 1}})
 
 	cursor, err := rankingCollection.Find(ctx, d, &queryOptions)
 	if err != nil {
