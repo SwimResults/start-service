@@ -25,12 +25,15 @@ func startService(database *mongo.Database) {
 	collection = database.Collection("start")
 }
 
+// startOrder: event, heat, lane; "_id" keeps the order of starts without heat and lane the same in every request
+var startOrder = bson.D{{"event", 1}, {"heat", 1}, {"lane", 1}, {"_id", 1}}
+
 var startNotFoundError = "no start found"
 
 func getStartsByBsonDocument(d interface{}, fetchDelay bool) ([]model.Start, error) {
 
 	queryOptions := options.FindOptions{}
-	queryOptions.SetSort(bson.D{{"event", 1}, {"heat_number", 1}, {"lane", 1}})
+	queryOptions.SetSort(startOrder)
 
 	return getStartsByBsonDocumentWithOptions(d, &queryOptions, fetchDelay)
 }
@@ -50,16 +53,6 @@ func getStartsByBsonDocumentWithOptions(d interface{}, queryOptions *options.Fin
 	for cursor.Next(ctx) {
 		var start model.Start
 		cursor.Decode(&start)
-		if !start.DisqualificationId.IsZero() {
-			start.Disqualification, _ = GetDisqualificationById(start.DisqualificationId)
-		}
-
-		if fetchDelay {
-			start.Heat, _ = GetHeatByNumber(start.Meeting, start.Event, start.HeatNumber)
-		} else {
-			start.Heat, _ = GetHeatByNumberWithoutDelay(start.Meeting, start.Event, start.HeatNumber)
-		}
-
 		starts = append(starts, start)
 	}
 
@@ -67,13 +60,16 @@ func getStartsByBsonDocumentWithOptions(d interface{}, queryOptions *options.Fin
 		return []model.Start{}, err
 	}
 
+	if err := addHeatsAndDisqualifications(starts, fetchDelay); err != nil {
+		return []model.Start{}, err
+	}
 	return starts, nil
 }
 
 func getStartByBsonDocument(d interface{}) (model.Start, error) {
 
 	queryOptions := options.FindOptions{}
-	queryOptions.SetSort(bson.D{{"event", 1}, {"heat_number", 1}, {"lane", 1}})
+	queryOptions.SetSort(startOrder)
 
 	return getStartByBsonDocumentWithOptions(d, &queryOptions)
 }
@@ -104,8 +100,7 @@ func GetStartsAmount() (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	opts := options.Count().SetHint("_id_")
-	count, err := collection.CountDocuments(ctx, bson.D{}, opts)
+	count, err := collection.CountDocuments(ctx, bson.D{})
 	if err != nil {
 		return 0, err
 	}
@@ -116,8 +111,7 @@ func GetStartsAmountByMeeting(meeting string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	opts := options.Count().SetHint("_id_")
-	count, err := collection.CountDocuments(ctx, bson.D{{"meeting", meeting}}, opts)
+	count, err := collection.CountDocuments(ctx, bson.D{{"meeting", meeting}})
 	if err != nil {
 		return 0, err
 	}
@@ -134,7 +128,7 @@ func GetStartsByMeetingAndAthlete(meeting string, athlete primitive.ObjectID) ([
 		return []model.Start{}, err
 	}
 
-	sort.Slice(starts, func(i, j int) bool {
+	sort.SliceStable(starts, func(i, j int) bool {
 		return starts[i].Heat.StartEstimation.Before(starts[j].Heat.StartEstimation)
 	})
 	return starts, nil
@@ -237,7 +231,7 @@ func GetStartsByAthlete(athlete primitive.ObjectID) ([]model.Start, error) {
 		return []model.Start{}, err
 	}
 
-	sort.Slice(starts, func(i, j int) bool {
+	sort.SliceStable(starts, func(i, j int) bool {
 		return starts[i].Heat.StartEstimation.Before(starts[j].Heat.StartEstimation)
 	})
 	return starts, nil
