@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.24-alpine
+# CI builds the program, so the image only needs to run it
+FROM alpine:3.25
 
 WORKDIR /app
 
@@ -11,7 +12,7 @@ RUN mkdir /app/logs
 ENV SR_START_PORT=8080
 ENV TZ=Europe/Berlin
 
-RUN apk add tzdata
+RUN apk add --no-cache ca-certificates tzdata
 RUN ln -s /usr/share/zoneinfo/Europe/Berlin /etc/localtime
 
 EXPOSE 8080
