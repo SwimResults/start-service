@@ -6,6 +6,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	_ "time/tzdata" // the status compares calendar days in Europe/Berlin; don't depend on the host's zoneinfo
@@ -120,11 +121,64 @@ func liveStatusType(now time.Time, current, next *model.Heat) dto.LiveStatusType
 	return dto.LiveStatusBeforeStart
 }
 
+// hasPendingPart tells whether a part of the meeting between the current and the next heat has no heats yet, e.g. the
+// afternoon while its start list isn't imported. Without a next heat, all parts after the current one count, without a
+// current heat all parts before the next one. Parts with finished events only don't count.
+func hasPendingPart(events []meetingapi.Event, withHeats map[int]bool, current, next *model.Heat) bool {
+	partOf := map[int]int{}   // by event
+	started := map[int]bool{} // parts with heats
+	unfinished := map[int]bool{}
+	for _, event := range events {
+		part := event.Part.Number
+		partOf[event.Number] = part
+		started[part] = started[part] || withHeats[event.Number]
+		unfinished[part] = unfinished[part] || !event.Finished
+	}
+
+	after, before := 0, math.MaxInt
+	if current != nil {
+		if after = partOf[current.Event]; after == 0 {
+			return false // unknown part
+		}
+	}
+	if next != nil {
+		before = partOf[next.Event]
+	}
+	for part := range unfinished {
+		if part > after && part < before && unfinished[part] && !started[part] {
+			return true
+		}
+	}
+	return false
+}
+
+// withPendingPart corrects a status if a part without heats comes next: nobody knows yet when it goes on, so the start
+// of a later part must not be announced, nor the end of the meeting.
+func withPendingPart(s dto.LiveStatus, meeting *meetingapi.Meeting) dto.LiveStatus {
+	if s.Type == dto.LiveStatusHeat || s.Type == dto.LiveStatusNone {
+		return s
+	}
+	if meeting != nil && !meeting.DateEnd.IsZero() && s.ServerTime.After(meeting.DateEnd) && !sameDay(s.ServerTime, meeting.DateEnd) {
+		return s // the meeting is over, the part was never swum
+	}
+	today := s.Current != nil && sameDay(s.ServerTime, s.Current.StartEstimation)
+	if s.Type == dto.LiveStatusEnd && !today && (meeting == nil || meeting.DateEnd.IsZero()) {
+		return s // it isn't known whether there are more days
+	}
+	s.StartsAt = nil
+	s.Type = dto.LiveStatusBeforeStart
+	if today {
+		s.Type = dto.LiveStatusBreak
+	}
+	return s
+}
+
 // liveHeats is the heat part of a live status; cached briefly because every client polls it.
 type liveHeats struct {
 	current, next *model.Heat
 	event         *meetingapi.Event
 	heatCount     int
+	partPending   bool // a part before the next heat has no heats yet, see hasPendingPart
 }
 
 const liveHeatsTTL = 3 * time.Second
@@ -143,6 +197,15 @@ func loadLiveHeats(meeting string) (liveHeats, error) {
 			return liveHeats{}, err
 		}
 	}
+	if h.current != nil || h.next != nil {
+		if events := getEventsCached(meeting); len(events) > 0 {
+			withHeats, err := getEventsWithHeats(meeting)
+			if err != nil {
+				return liveHeats{}, err
+			}
+			h.partPending = hasPendingPart(events, withHeats, h.current, h.next)
+		}
+	}
 	return h, nil
 }
 
@@ -153,6 +216,9 @@ func GetLiveStatus(meeting string) (dto.LiveStatus, error) {
 		return dto.LiveStatus{}, err
 	}
 	s := ComputeLiveStatus(time.Now().In(liveLocation), meeting, getMeetingCached(meeting), heats.current, heats.next, getLive(meeting))
+	if heats.partPending {
+		s = withPendingPart(s, getMeetingCached(meeting))
+	}
 	s.Event = heats.event
 	s.HeatCount = heats.heatCount
 	return s, nil
