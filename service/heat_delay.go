@@ -57,6 +57,15 @@ func setDelays(heats []model.Heat, fetchDelay bool) {
 	}
 }
 
+// withoutCalculatedDelay removes the estimation that setDelays took from the real start. It must not be saved: it would
+// stay when the real start is changed or removed.
+func withoutCalculatedDelay(heat model.Heat) model.Heat {
+	if !heat.StartAt.IsZero() && heat.StartDelayEstimation.Equal(heat.StartAt) {
+		heat.StartDelayEstimation = time.Time{}
+	}
+	return heat
+}
+
 // getDelayForHeat returns the delay of the last heat with timing data that is planned before this one
 func getDelayForHeat(heat model.Heat) (*time.Duration, error) {
 	previous, err := getHeatByBsonDocumentWithOptions(

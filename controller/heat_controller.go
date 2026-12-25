@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -360,6 +361,10 @@ func updateHeatTime(c *gin.Context) {
 	}
 
 	r, err := service.UpdateHeatTimes(id, request.Time, request.Type)
+	if errors.Is(err, service.ErrInvalidHeatTime) {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
 	if err != nil {
 		c.IndentedJSON(http.StatusNotFound, gin.H{"message": err.Error()})
 		return

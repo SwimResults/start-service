@@ -207,6 +207,27 @@ func getEventCached(meeting string, number int) *meetingapi.Event {
 	return ev
 }
 
+var eventsCache = newTTLCache[string, []meetingapi.Event]()
+
+// getEventsCached returns all events of the meeting, or nil if meeting-service is not configured or unavailable.
+func getEventsCached(meeting string) []meetingapi.Event {
+	if eventClient == nil {
+		return nil
+	}
+	events, err := eventsCache.get(meeting, eventCacheTTL, func() ([]meetingapi.Event, error) {
+		events, err := eventClient.GetEventsByMeetId(meeting)
+		if err != nil {
+			return nil, err
+		}
+		return *events, nil
+	})
+	if err != nil {
+		fmt.Printf("live: events of %s: %v\n", meeting, err)
+		return nil
+	}
+	return events
+}
+
 func (e *EventClient) GetMeetings() ([]meetingapi.Meeting, error) {
 	ctx, cancel := reqCtx()
 	defer cancel()

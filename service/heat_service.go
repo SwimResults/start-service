@@ -156,8 +156,10 @@ func GetHeatById(id primitive.ObjectID) (model.Heat, error) {
 	return getHeatByBsonDocument(bson.D{{"_id", id}}, true)
 }
 
+// GetHeatByIdWithoutDelay returns the heat with its saved times only, so that it can be changed and saved again.
 func GetHeatByIdWithoutDelay(id primitive.ObjectID) (model.Heat, error) {
-	return getHeatByBsonDocumentWithOptions(bson.D{{"_id", id}}, *options.Find(), false)
+	heat, err := getHeatByBsonDocument(bson.D{{"_id", id}}, false)
+	return withoutCalculatedDelay(heat), err
 }
 
 func GetHeatByNumber(meeting string, event int, number int) (model.Heat, error) {
@@ -165,7 +167,8 @@ func GetHeatByNumber(meeting string, event int, number int) (model.Heat, error) 
 }
 
 func GetHeatByNumberWithoutDelay(meeting string, event int, number int) (model.Heat, error) {
-	return getHeatByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"number", number}}, false)
+	heat, err := getHeatByBsonDocument(bson.D{{"meeting", meeting}, {"event", event}, {"number", number}}, false)
+	return withoutCalculatedDelay(heat), err
 }
 
 func GetHeatsAmount() (int, error) {
@@ -188,6 +191,27 @@ func GetHeatsAmountByMeeting(meeting string) (int, error) {
 		return 0, err
 	}
 	return int(count), nil
+}
+
+// getEventsWithHeats returns the numbers of the events that have heats
+func getEventsWithHeats(meeting string) (map[int]bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	values, err := heatCollection.Distinct(ctx, "event", bson.M{"meeting": meeting})
+	if err != nil {
+		return nil, err
+	}
+	events := map[int]bool{}
+	for _, value := range values {
+		switch number := value.(type) {
+		case int32:
+			events[int(number)] = true
+		case int64:
+			events[int(number)] = true
+		}
+	}
+	return events, nil
 }
 
 func GetHeatInfoByMeetingAndEvent(meeting string, event int) (dto.EventHeatInfoDto, error) {
@@ -367,27 +391,30 @@ func UpdateHeat(heat model.Heat) (model.Heat, error) {
 	return GetHeatById(heat.Identifier)
 }
 
+// ErrInvalidHeatTime is returned if a heat time can't be changed as requested.
+var ErrInvalidHeatTime = errors.New("invalid heat time")
+
+// UpdateHeatTimes changes one time of a heat. The zero time clears it, except for the planned start.
 func UpdateHeatTimes(id primitive.ObjectID, time time.Time, timeType string) (model.Heat, error) {
-
-	if time.IsZero() && !(time.Hour() == 0 && time.Minute() == 0) {
-		return model.Heat{}, errors.New("invalid time provided")
-	}
-
 	heat, err := GetHeatByIdWithoutDelay(id)
 	if err != nil {
 		return model.Heat{}, err
 	}
 
 	switch timeType {
+	case "start_estimation":
+		if time.IsZero() {
+			return model.Heat{}, fmt.Errorf("%w: the planned start can't be removed", ErrInvalidHeatTime)
+		}
+		heat.StartEstimation = time
 	case "start_delay_estimation":
 		heat.StartDelayEstimation = time
-		break
 	case "start_at":
 		heat.StartAt = time
-		break
 	case "finished_at":
 		heat.FinishedAt = time
-		break
+	default:
+		return model.Heat{}, fmt.Errorf("%w: unknown type %q", ErrInvalidHeatTime, timeType)
 	}
 
 	if timeType == "start_at" || timeType == "finished_at" {
@@ -421,35 +448,36 @@ func SetHeatStartToNowByNumber(meeting string, event int, number int) (model.Hea
 	return UpdateHeat(heat)
 }
 
+// UpdateHeatsEstimationDateByMeetingAndEvent moves the planned starts to the day of t and keeps the time of day.
+// No events means all events of the meeting.
 func UpdateHeatsEstimationDateByMeetingAndEvent(meeting string, events []int, t time.Time, updateTimeZone bool) ([]model.Heat, error) {
-	var heats []model.Heat
-	var err error
-	if len(events) <= 0 {
-		heats, err = GetHeatsByMeeting(meeting)
-		println("changing heat date and timezone for ALL events")
-	} else {
-		heats, err = GetHeatsByMeetingAndEvents(meeting, events)
-		println("changing heat date and timezone for events:")
-		println(events)
+	filter := bson.M{"meeting": meeting}
+	if len(events) > 0 {
+		filter["event"] = bson.M{"$in": events}
 	}
-
+	// without the calculated delays: they would be saved and never change again
+	heats, err := getHeatsByBsonDocumentWithOptions(filter, options.FindOptions{}, false)
 	if err != nil {
 		return []model.Heat{}, err
 	}
+	defer liveHeatsChanged(meeting)
 
 	var savedHeats []model.Heat
 
 	for _, heat := range heats {
-		t2 := heat.StartEstimation
+		heat = withoutCalculatedDelay(heat)
+		planned := heat.StartEstimation
 
-		var timezone *time.Location
+		timezone := planned.Location()
 		if updateTimeZone {
 			timezone = t.Location()
-		} else {
-			timezone = t2.Location()
 		}
 
-		heat.StartEstimation = time.Date(t.Year(), t.Month(), t.Day(), t2.Hour(), t2.Minute(), t2.Second(), t2.Nanosecond(), timezone)
+		heat.StartEstimation = time.Date(t.Year(), t.Month(), t.Day(), planned.Hour(), planned.Minute(), planned.Second(), planned.Nanosecond(), timezone)
+		if !heat.StartDelayEstimation.IsZero() {
+			// entered by hand: moves along with the planned start
+			heat.StartDelayEstimation = heat.StartDelayEstimation.Add(heat.StartEstimation.Sub(planned))
+		}
 
 		saved, err := UpdateHeat(heat)
 		if err != nil {
@@ -460,17 +488,4 @@ func UpdateHeatsEstimationDateByMeetingAndEvent(meeting string, events []int, t 
 	}
 
 	return savedHeats, nil
-}
-
-func UpdateHeatEstimationDate(id primitive.ObjectID, t time.Time) (model.Heat, error) {
-	heat, err := GetHeatById(id)
-	if err != nil {
-		return model.Heat{}, err
-	}
-
-	t2 := heat.StartEstimation
-
-	heat.StartEstimation = time.Date(t.Year(), t.Month(), t.Day(), t2.Hour(), t2.Minute(), t2.Second(), t2.Nanosecond(), t2.Location())
-
-	return UpdateHeat(heat)
 }
