@@ -30,6 +30,9 @@ var startOrder = bson.D{{"event", 1}, {"heat", 1}, {"lane", 1}, {"_id", 1}}
 
 var startNotFoundError = "no start found"
 
+// ErrStartNotFound is returned if a result belongs to no start of the meeting, e.g. because the lane is empty
+var ErrStartNotFound = errors.New("start with given information not found")
+
 func getStartsByBsonDocument(d interface{}, fetchDelay bool) ([]model.Start, error) {
 
 	queryOptions := options.FindOptions{}
@@ -511,7 +514,7 @@ func GetStartFromImport(start model.Start) (model.Start, bool, error) {
 
 	if start.AthleteName == "" {
 		debugImportStartFailure("validation missing athlete name", start, fmt.Errorf("missing arguments"))
-		return model.Start{}, false, fmt.Errorf("missing arguments (expected: athlete_name)")
+		return model.Start{}, false, fmt.Errorf("%w: missing arguments (expected: athlete_name)", ErrStartNotFound)
 	}
 
 	if start.AthleteMeetingId != 0 {
@@ -865,7 +868,7 @@ func ImportResult(start model.Start, result model.Result) (*model.Result, bool, 
 		return nil, false, err
 	}
 	if !found {
-		return nil, false, fmt.Errorf("start with given information not found")
+		return nil, false, ErrStartNotFound
 	}
 	res, c, err2 := UpdateStartAddOrUpdateResult(existing.Identifier, result)
 	if err2 != nil {

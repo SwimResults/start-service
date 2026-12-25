@@ -335,7 +335,7 @@ func ImportHeat(heat model.Heat) (model.Heat, bool, error) {
 		existing.StartEstimation = heat.StartEstimation
 		changed = true
 	}
-	if !heat.StartAt.IsZero() && !(heat.StartEstimation.Hour() == 0 && heat.StartEstimation.Minute() == 0) {
+	if !heat.StartAt.IsZero() {
 		existing.StartAt = heat.StartAt
 		changed = true
 	}
