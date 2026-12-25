@@ -15,7 +15,7 @@ import (
 )
 
 func startController() {
-	router.GET("/start", getStarts)
+	security.Route(router, http.MethodGet, "/start", security.PermissionAdmin, getStarts) // all starts of all meetings
 	router.GET("/start/:id", getStart)
 
 	router.GET("/start/amount", getStartsAmount)
