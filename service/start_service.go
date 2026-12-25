@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -166,24 +167,60 @@ func GetStartByMeetingAndEventAndAthleteMeetingId(meeting string, event int, ath
 	})
 }
 
-func GetStartByMeetingAndEventAndAthleteNameAndYear(meeting string, event int, athleteName string, year int) (model.Start, error) {
-	if hasComma, first, last := misc.ExtractNames(athleteName); hasComma {
-		athleteName = first + " " + last
+// findStartByAthleteName finds the start of an athlete in an event by the whole name and the year of birth. If several athletes
+// have the same name and year, the one of the same team is preferred. If one of the years is missing, the team has to match.
+func findStartByAthleteName(start model.Start) (model.Start, bool, error) {
+	name := start.AthleteName
+	if hasComma, first, last := misc.ExtractNames(name); hasComma {
+		name = first + " " + last
 	}
 
-	return getStartByBsonDocument(bson.M{
-		"$and": []interface{}{
-			bson.M{"meeting": meeting},
-			bson.M{"event": event},
-			bson.M{"athlete_year": year},
-			bson.M{
-				"$or": []interface{}{
-					bson.M{"athlete_name": bson.M{"$regex": athleteName, "$options": "i"}},
-					bson.M{"athlete_alias": bson.M{"$regex": misc.Aliasify(athleteName), "$options": "i"}},
-				},
-			},
-		},
-	})
+	or := bson.A{bson.M{"athlete_name": bson.M{"$regex": "^" + regexp.QuoteMeta(name) + "$", "$options": "i"}}}
+	if alias := misc.Aliasify(name); alias != "" {
+		or = append(or, bson.M{"athlete_alias": alias})
+	}
+	candidates, err := getStartsByBsonDocument(bson.M{
+		"meeting":  start.Meeting,
+		"event":    start.Event,
+		"is_relay": bson.M{"$ne": true},
+		"$or":      or,
+	}, true)
+	if err != nil {
+		return model.Start{}, false, err
+	}
+
+	var best model.Start
+	highest := 0
+	var withoutYear []model.Start
+	for _, candidate := range candidates {
+		sameTeam := !start.AthleteTeam.IsZero() && candidate.AthleteTeam == start.AthleteTeam ||
+			start.AthleteTeamName != "" && strings.EqualFold(candidate.AthleteTeamName, start.AthleteTeamName)
+
+		if candidate.AthleteYear != start.AthleteYear {
+			if sameTeam && (candidate.AthleteYear == 0 || start.AthleteYear == 0) {
+				withoutYear = append(withoutYear, candidate)
+			}
+			continue
+		}
+
+		rating := 1
+		if sameTeam {
+			rating += 2
+		}
+		if strings.EqualFold(candidate.AthleteName, name) {
+			rating++
+		}
+		if rating > highest {
+			best, highest = candidate, rating
+		}
+	}
+	if highest > 0 {
+		return best, true, nil
+	}
+	if len(withoutYear) == 1 {
+		return withoutYear[0], true, nil
+	}
+	return model.Start{}, false, nil
 }
 
 func GetStartByMeetingAndEventAndAthleteId(meeting string, event int, athleteId primitive.ObjectID) (model.Start, error) {
@@ -478,13 +515,9 @@ func GetStartFromImport(start model.Start) (model.Start, bool, error) {
 		return getRelayStartFromImport(start)
 	}
 
-	if start.AthleteName == "" || start.AthleteYear == 0 {
-		debugImportStartFailure("validation missing athlete name or year", start, fmt.Errorf("missing arguments"))
-		return model.Start{}, false, fmt.Errorf("missing arguments"+
-			"(expected: athlete_name; athlete_year; ..."+
-			"got: '%s', '%d')",
-			start.AthleteName,
-			start.AthleteYear)
+	if start.AthleteName == "" {
+		debugImportStartFailure("validation missing athlete name", start, fmt.Errorf("missing arguments"))
+		return model.Start{}, false, fmt.Errorf("missing arguments (expected: athlete_name)")
 	}
 
 	if start.AthleteMeetingId != 0 {
@@ -499,19 +532,18 @@ func GetStartFromImport(start model.Start) (model.Start, bool, error) {
 		}
 	}
 
-	if start.AthleteName != "" && start.AthleteYear != 0 {
-		existing, err = GetStartByMeetingAndEventAndAthleteNameAndYear(start.Meeting, start.Event, start.AthleteName, start.AthleteYear)
-		if err != nil {
-			if err.Error() != startNotFoundError {
-				debugImportStartFailure("lookup by athlete name and year", start, err)
-				return model.Start{}, false, err
-			}
-		} else {
-			return existing, true, nil
-		}
+	existing, found, err := findStartByAthleteName(start)
+	if err != nil {
+		debugImportStartFailure("lookup by athlete name", start, err)
+		return model.Start{}, false, err
+	}
+	if found {
+		return existing, true, nil
 	}
 
-	if start.AthleteName != "" && start.AthleteYear != 0 && athleteClient != nil {
+	// the name may be written differently in the start. A given athlete id isn't used for this: files with wrong DSV ids can
+	// lead to the same athlete for several persons.
+	if athleteClient != nil {
 		athlete, found2, err2 := athleteClient.GetAthleteByNameAndYear(start.AthleteName, start.AthleteYear)
 		if err2 != nil {
 			debugImportStartFailure("athlete client lookup by name and year", start, err2)
@@ -519,13 +551,12 @@ func GetStartFromImport(start model.Start) (model.Start, bool, error) {
 		}
 		if found2 {
 			existing, err = GetStartByMeetingAndEventAndAthleteId(start.Meeting, start.Event, athlete.Identifier)
-			if err != nil {
-				if err.Error() != startNotFoundError {
-					debugImportStartFailure("lookup by athlete id", start, err)
-					return model.Start{}, false, err
-				}
-			} else {
+			if err == nil {
 				return existing, true, nil
+			}
+			if err.Error() != startNotFoundError {
+				debugImportStartFailure("lookup by athlete id", start, err)
+				return model.Start{}, false, err
 			}
 		}
 	}
