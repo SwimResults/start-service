@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,7 +15,7 @@ import (
 )
 
 func heatController() {
-	router.GET("/heat", getHeats)
+	security.Route(router, http.MethodGet, "/heat", security.PermissionAdmin, getHeats) // all heats of all meetings
 	router.GET("/heat/:id", getHeat)
 
 	router.GET("/heat/amount", getHeatsAmount)
@@ -32,7 +33,7 @@ func heatController() {
 	security.Route(router, http.MethodPost, "/heat/import", security.PermissionAdmin, importHeat)
 	security.Route(router, http.MethodPost, "/heat/meet/:meet_id/events/start_estimation_date", security.PermissionMeeting, updateHeatsStartEstimationDate)
 	security.Route(router, http.MethodPost, "/heat/meet/:meet_id/event/:event_id/heat/:heat/start", security.PermissionMeeting, triggerHeatStart)
-	security.Route(router, http.MethodPost, "/heat/:id/time", security.PermissionMeeting, updateHeatTime)
+	security.Route(router, http.MethodPost, "/heat/:id/time", security.PermissionManager, updateHeatTime) // the handler checks the meeting of the heat
 
 	security.Route(router, http.MethodPut, "/heat", security.PermissionAdmin, updateHeat)
 
@@ -350,7 +351,20 @@ func updateHeatTime(c *gin.Context) {
 		return
 	}
 
+	heat, err := service.GetHeatByIdWithoutDelay(id)
+	if err != nil {
+		c.IndentedJSON(http.StatusNotFound, gin.H{"message": err.Error()})
+		return
+	}
+	if !requireMeetingAccess(c, heat.Meeting) {
+		return
+	}
+
 	r, err := service.UpdateHeatTimes(id, request.Time, request.Type)
+	if errors.Is(err, service.ErrInvalidHeatTime) {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
 	if err != nil {
 		c.IndentedJSON(http.StatusNotFound, gin.H{"message": err.Error()})
 		return

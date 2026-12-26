@@ -47,8 +47,10 @@ func Init(c *mongo.Client) {
 	registrationService(database)
 	rankingService(database)
 	liveService(database)
+	ensureIndexes(database)
 
 	StartNotificationMainLoop()
+	StartResultNotificationLoop()
 }
 
 func PingDatabase() bool {

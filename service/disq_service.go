@@ -18,12 +18,16 @@ func disqualificationService(database *mongo.Database) {
 }
 
 func GetDisqualifications() ([]model.Disqualification, error) {
+	return getDisqualificationsByBsonDocument(bson.M{})
+}
+
+func getDisqualificationsByBsonDocument(d interface{}) ([]model.Disqualification, error) {
 	var disqualifications []model.Disqualification
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	cursor, err := disqualificationCollection.Find(ctx, bson.M{})
+	cursor, err := disqualificationCollection.Find(ctx, d)
 	if err != nil {
 		return []model.Disqualification{}, err
 	}
