@@ -356,7 +356,7 @@ func ImportHeat(heat model.Heat) (model.Heat, bool, error) {
 
 	changed := false
 	if !heat.StartEstimation.IsZero() && !(heat.StartEstimation.Hour() == 0 && heat.StartEstimation.Minute() == 0) {
-		existing.StartEstimation = heat.StartEstimation
+		setPlannedStart(&existing, heat.StartEstimation)
 		changed = true
 	}
 	if !heat.StartAt.IsZero() {
@@ -377,6 +377,15 @@ func ImportHeat(heat model.Heat) (model.Heat, bool, error) {
 	}
 
 	return existing, false, nil
+}
+
+// setPlannedStart changes the planned start. If it moves by an hour or more, for example to the real day after a
+// rehearsal, the swimmers are reminded again.
+func setPlannedStart(heat *model.Heat, t time.Time) {
+	if t.Sub(heat.StartEstimation).Abs() >= time.Hour {
+		heat.StartSoonNotified = false
+	}
+	heat.StartEstimation = t
 }
 
 func UpdateHeat(heat model.Heat) (model.Heat, error) {
@@ -406,7 +415,7 @@ func UpdateHeatTimes(id primitive.ObjectID, time time.Time, timeType string) (mo
 		if time.IsZero() {
 			return model.Heat{}, fmt.Errorf("%w: the planned start can't be removed", ErrInvalidHeatTime)
 		}
-		heat.StartEstimation = time
+		setPlannedStart(&heat, time)
 	case "start_delay_estimation":
 		heat.StartDelayEstimation = time
 	case "start_at":
@@ -473,7 +482,7 @@ func UpdateHeatsEstimationDateByMeetingAndEvent(meeting string, events []int, t 
 			timezone = t.Location()
 		}
 
-		heat.StartEstimation = time.Date(t.Year(), t.Month(), t.Day(), planned.Hour(), planned.Minute(), planned.Second(), planned.Nanosecond(), timezone)
+		setPlannedStart(&heat, time.Date(t.Year(), t.Month(), t.Day(), planned.Hour(), planned.Minute(), planned.Second(), planned.Nanosecond(), timezone))
 		if !heat.StartDelayEstimation.IsZero() {
 			// entered by hand: moves along with the planned start
 			heat.StartDelayEstimation = heat.StartDelayEstimation.Add(heat.StartEstimation.Sub(planned))

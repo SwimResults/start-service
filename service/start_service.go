@@ -920,6 +920,8 @@ func UpdateStartAddOrUpdateResult(startId primitive.ObjectID, result model.Resul
 	if err != nil {
 		return model.Result{}, false, err
 	}
+	before := start
+	before.Results = slices.Clone(start.Results)
 	result.AddedAt = time.Now()
 	found := false
 	for i, r := range start.Results {
@@ -936,6 +938,7 @@ func UpdateStartAddOrUpdateResult(startId primitive.ObjectID, result model.Resul
 	if err2 != nil {
 		return model.Result{}, false, err2
 	}
+	resultNotifications.resultStored(before, result, time.Now())
 	return result, !found, nil
 }
 
