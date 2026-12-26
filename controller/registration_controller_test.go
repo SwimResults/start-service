@@ -15,8 +15,13 @@ import (
 	"github.com/swimresults/service-core/security"
 )
 
-// Registrations contain personal data: no read route may be reachable without the right permission.
-func TestRegistrationReadPermissions(t *testing.T) {
+// reached is answered in place of the handler, which needs a database
+const reached = http.StatusTeapot
+
+// permissionTestRouter replaces the router by one with only the given routes and without their handlers. Returns the
+// Authorization headers of the callers: anonymous, user, manager (of OWN26), admin.
+func permissionTestRouter(t *testing.T, routes func()) map[string]string {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -32,13 +37,11 @@ func TestRegistrationReadPermissions(t *testing.T) {
 		TokenPublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
 	})
 
-	const reached = http.StatusTeapot // answered in place of the handler, which needs a database
-
 	previous := router
 	t.Cleanup(func() { router = previous })
 	router = gin.New()
 	router.Use(security.AuthMiddleware(), func(c *gin.Context) { c.AbortWithStatus(reached) })
-	registrationController()
+	routes()
 
 	token := func(roles []string, events []string) string {
 		signed, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
@@ -52,12 +55,17 @@ func TestRegistrationReadPermissions(t *testing.T) {
 		}
 		return "Bearer " + signed
 	}
-	callers := map[string]string{
+	return map[string]string{
 		"anonymous": "",
 		"user":      token([]string{}, []string{}),
 		"manager":   token([]string{"manager"}, []string{"OWN26"}),
 		"admin":     token([]string{"admin"}, []string{}),
 	}
+}
+
+// Registrations contain personal data: no read route may be reachable without the right permission.
+func TestRegistrationReadPermissions(t *testing.T) {
+	callers := permissionTestRouter(t, registrationController)
 
 	const id = "/registration/64b000000000000000000001"
 	tests := []struct {
