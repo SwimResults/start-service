@@ -50,6 +50,7 @@ func Init(c *mongo.Client) {
 	ensureIndexes(database)
 
 	StartNotificationMainLoop()
+	StartResultNotificationLoop()
 }
 
 func PingDatabase() bool {

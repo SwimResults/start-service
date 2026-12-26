@@ -39,7 +39,11 @@ func StartNotificationMainLoop() {
 					}
 
 					heatStarts, _ := GetStartsByMeetingAndEventAndHeat(heat.Meeting, heat.Event, heat.Number)
-					starts = append(starts, heatStarts...)
+					for _, start := range heatStarts {
+						if start.DisqualificationId.IsZero() { // else withdrawn or not there
+							starts = append(starts, start)
+						}
+					}
 				}
 
 				// notify own athlete
