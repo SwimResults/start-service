@@ -41,6 +41,11 @@ func startController() {
 
 	security.Route(router, http.MethodPut, "/start", security.PermissionAdmin, updateStart)
 	security.Route(router, http.MethodPut, "/start/meet/:meet_id/event/:event_id/heat/:heat_id/lineup", security.PermissionMeeting, setHeatLineup)
+
+	// corrections by the managers of the meeting
+	security.Route(router, http.MethodPut, "/start/meet/:meet_id/start/:start_id/result", security.PermissionMeeting, setStartResult)
+	security.Route(router, http.MethodDelete, "/start/meet/:meet_id/start/:start_id/result", security.PermissionMeeting, removeStartResult)
+	security.Route(router, http.MethodPost, "/start/meet/:meet_id/start/:start_id/result/move", security.PermissionMeeting, moveStartResult)
 }
 
 func getStarts(c *gin.Context) {
@@ -452,4 +457,59 @@ func setHeatLineup(c *gin.Context) {
 	}
 
 	c.IndentedJSON(http.StatusOK, starts)
+}
+
+func setStartResult(c *gin.Context) {
+	id, err := primitive.ObjectIDFromHex(c.Param("start_id"))
+	if err != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": "given start_id was not of type ObjectID"})
+		return
+	}
+	var request dto.SetResultRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+	response, err := service.SetFinalTime(c.Param("meet_id"), id, request.Time)
+	respondCorrection(c, response, err)
+}
+
+func removeStartResult(c *gin.Context) {
+	id, err := primitive.ObjectIDFromHex(c.Param("start_id"))
+	if err != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": "given start_id was not of type ObjectID"})
+		return
+	}
+	response, err := service.RemoveFinalTime(c.Param("meet_id"), id)
+	respondCorrection(c, response, err)
+}
+
+func moveStartResult(c *gin.Context) {
+	id, err := primitive.ObjectIDFromHex(c.Param("start_id"))
+	if err != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": "given start_id was not of type ObjectID"})
+		return
+	}
+	var request dto.MoveResultRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+	response, err := service.MoveResult(c.Param("meet_id"), id, request.To, request.Swap)
+	respondCorrection(c, response, err)
+}
+
+func respondCorrection(c *gin.Context, response dto.ResultCorrectionResponse, err error) {
+	switch {
+	case err == nil:
+		c.IndentedJSON(http.StatusOK, response)
+	case errors.Is(err, service.ErrCorrectionInvalid):
+		c.IndentedJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+	case errors.Is(err, service.ErrStartNotFound):
+		c.IndentedJSON(http.StatusNotFound, gin.H{"message": err.Error()})
+	case errors.Is(err, service.ErrCorrectionConflict):
+		c.IndentedJSON(http.StatusConflict, gin.H{"message": err.Error()})
+	default:
+		c.IndentedJSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
+	}
 }
